@@ -406,7 +406,7 @@
   document.addEventListener('fullscreenchange', marcarTelaCheia);
   document.addEventListener('webkitfullscreenchange', marcarTelaCheia);
 
-  // ---------- idioma dos textos que o Brisa põe na página ----------
+  // ---------- idioma dos textos que o MyTube põe na página ----------
   // O Swift entrega TELA_TEXTOS (Textos.swift) no idioma escolhido; telaIdioma() troca na hora.
   let textos = (typeof TELA_TEXTOS === 'object' && TELA_TEXTOS) || {};
   function aplicarTextos() {
@@ -433,4 +433,199 @@
   }
   window.addEventListener('yt-navigate-finish', arrumar);
   document.addEventListener('DOMContentLoaded', arrumar);
+
+  // ---------- abrir múltiplos vídeos em abas (⌘+clique, clique do meio e menu de contexto) ----------
+  function urlParaNovaAba(el) {
+    const a = el && el.closest && el.closest('a[href]');
+    if (!a) return null;
+    try {
+      const u = new URL(a.href, location.href);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      const h = u.hostname.toLowerCase();
+      if (!(h === 'youtube.com' || h.endsWith('.youtube.com'))) return null;
+      if (u.pathname.startsWith('/shorts/')) {
+        const id = u.pathname.slice('/shorts/'.length).split('/')[0];
+        if (/^[\w-]+$/.test(id)) return 'https://www.youtube.com/watch?v=' + id;
+      }
+      return u.href;
+    } catch (e) { return null; }
+  }
+  function tituloParaNovaAba(el) {
+    const a = el && el.closest && el.closest('a[href]');
+    if (!a) return '';
+    const card = a.closest(
+      'ytd-rich-item-renderer, ytd-grid-video-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, yt-lockup-view-model'
+    );
+    const candidatos = [];
+    if (card) {
+      const titleEl = card.querySelector('#video-title, h3, .yt-lockup-metadata-view-model__title');
+      if (titleEl) candidatos.push(titleEl.textContent);
+    }
+    candidatos.push(a.getAttribute('title'), a.textContent);
+    for (const raw of candidatos) {
+      let t = (raw || '').trim().replace(/\s+/g, ' ');
+      if (!t) continue;
+      if (/^\d+:\d+(:\d+)?$/.test(t)) continue;
+      if (t.length > 140) t = t.slice(0, 140).trim();
+      return t;
+    }
+    return '';
+  }
+  function ehLinkDeVideo(urlStr) {
+    try {
+      const u = new URL(urlStr);
+      if (u.pathname === '/watch' && u.searchParams.has('v')) return true;
+      if (u.pathname.startsWith('/shorts/')) return true;
+      return false;
+    } catch (e) { return false; }
+  }
+  function avisarNovaAba(url, foco, titulo) {
+    try {
+      window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tela &&
+        window.webkit.messageHandlers.tela.postMessage({ acao: 'novaAba', url: url, titulo: titulo || '', foco: !!foco });
+    } catch (e) {}
+  }
+  document.addEventListener('click', (e) => {
+    if (e.button !== 0) return;
+    if (e.metaKey || e.ctrlKey) {
+      const url = urlParaNovaAba(e.target);
+      if (!url) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      avisarNovaAba(url, false, tituloParaNovaAba(e.target));
+      return;
+    }
+    if (!e.shiftKey && !e.altKey && location.pathname !== '/watch') {
+      if (e.target && e.target.closest && e.target.closest('button, ytd-menu-renderer, yt-icon-button, tp-yt-paper-icon-button, #hover-overlays')) return;
+      const url = urlParaNovaAba(e.target);
+      if (!url || !ehLinkDeVideo(url)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      avisarNovaAba(url, true, tituloParaNovaAba(e.target));
+    }
+  }, true);
+  document.addEventListener('auxclick', (e) => {
+    if (e.button !== 1) return;
+    const url = urlParaNovaAba(e.target);
+    if (!url) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    avisarNovaAba(url, false, tituloParaNovaAba(e.target));
+  }, true);
+  document.addEventListener('contextmenu', (e) => {
+    const url = urlParaNovaAba(e.target);
+    try {
+      window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tela &&
+        window.webkit.messageHandlers.tela.postMessage({ acao: 'linkContexto', url: url || '', titulo: url ? tituloParaNovaAba(e.target) : '' });
+    } catch (err) {}
+  }, true);
+
+  // ---------- listar playlists da conta logada (sem pedir link manual) ----------
+  function extrairPlaylistsDeObjeto(raiz) {
+    const mapa = new Map();
+    const visitados = new Set();
+    function textoDe(o) {
+      if (!o) return '';
+      if (typeof o === 'string') return o;
+      if (o.simpleText) return o.simpleText;
+      if (o.content && typeof o.content === 'string') return o.content;
+      if (Array.isArray(o.runs)) return o.runs.map((r) => r.text || '').join('');
+      return '';
+    }
+    function guardar(id, nome) {
+      if (!id || typeof id !== 'string') return;
+      if (!/^[A-Za-z0-9_-]{2,}$/.test(id)) return;
+      if (id === 'WL') return; // já existe a aba nativa "Assistir mais tarde"
+      const limpo = (nome || '').trim();
+      if (!limpo) return;
+      if (!mapa.has(id)) mapa.set(id, limpo);
+    }
+    function andar(obj, prof) {
+      if (!obj || typeof obj !== 'object' || prof > 40) return;
+      if (visitados.has(obj)) return;
+      visitados.add(obj);
+      if (Array.isArray(obj)) {
+        for (let i = 0; i < obj.length; i++) andar(obj[i], prof + 1);
+        return;
+      }
+      if (obj.playlistRenderer) {
+        const p = obj.playlistRenderer;
+        guardar(p.playlistId, textoDe(p.title));
+      }
+      if (obj.gridPlaylistRenderer) {
+        const p = obj.gridPlaylistRenderer;
+        guardar(p.playlistId, textoDe(p.title));
+      }
+      if (obj.compactPlaylistRenderer) {
+        const p = obj.compactPlaylistRenderer;
+        guardar(p.playlistId, textoDe(p.title));
+      }
+      if (obj.lockupViewModel) {
+        const l = obj.lockupViewModel;
+        if (l.contentType === 'LOCKUP_CONTENT_TYPE_PLAYLIST' || (l.contentId && /^(PL|LL|FL|RD|OLAK)/.test(l.contentId))) {
+          const t = l.metadata && l.metadata.lockupMetadataViewModel && l.metadata.lockupMetadataViewModel.title;
+          guardar(l.contentId, textoDe(t));
+        }
+      }
+      if (obj.guideEntryRenderer) {
+        const g = obj.guideEntryRenderer;
+        const url = g.navigationEndpoint && g.navigationEndpoint.commandMetadata &&
+          g.navigationEndpoint.commandMetadata.webCommandMetadata &&
+          g.navigationEndpoint.commandMetadata.webCommandMetadata.url;
+        if (url && url.startsWith('/playlist?list=')) {
+          const id = url.slice('/playlist?list='.length).split('&')[0];
+          guardar(id, textoDe(g.formattedTitle) || textoDe(g.title));
+        }
+      }
+      const keys = Object.keys(obj);
+      for (let i = 0; i < keys.length; i++) andar(obj[keys[i]], prof + 1);
+    }
+    andar(raiz, 0);
+    return Array.from(mapa.entries()).map(([id, nome]) => ({ id, nome }));
+  }
+
+  function extrairPlaylistsDoDOM(doc) {
+    const mapa = new Map();
+    const sel = doc.querySelectorAll('a[href*="/playlist?list="]');
+    sel.forEach((a) => {
+      try {
+        const u = new URL(a.getAttribute('href'), 'https://www.youtube.com');
+        const id = u.searchParams.get('list');
+        if (!id || id === 'WL' || !/^[A-Za-z0-9_-]{2,}$/.test(id)) return;
+        const card = a.closest('ytd-playlist-renderer, ytd-grid-playlist-renderer, yt-lockup-view-model, ytd-guide-entry-renderer') || a;
+        const titleEl = card.querySelector('#video-title, h3, .yt-lockup-metadata-view-model__title, .title');
+        const nome = ((titleEl && titleEl.textContent) || a.getAttribute('title') || a.textContent || '').trim();
+        if (nome && nome.length < 120 && !/^ver playlist|^view full playlist|^reproduzir|^play all/i.test(nome)) {
+          if (!mapa.has(id)) mapa.set(id, nome);
+        }
+      } catch (e) {}
+    });
+    return Array.from(mapa.entries()).map(([id, nome]) => ({ id, nome }));
+  }
+
+  window.telaListarPlaylists = async () => {
+    const mapa = new Map();
+    const juntar = (lista) => {
+      for (const p of lista || []) {
+        if (p && p.id && p.nome && !mapa.has(p.id)) mapa.set(p.id, p.nome);
+      }
+    };
+    try {
+      juntar(extrairPlaylistsDoDOM(document));
+    } catch (e) {}
+    try {
+      const r = await fetch('https://www.youtube.com/feed/playlists', { credentials: 'include' });
+      const html = await r.text();
+      const m = html.match(/var ytInitialData = (\{[\s\S]*?\});<\/script>/);
+      if (m && m[1]) {
+        const data = JSON.parse(m[1]);
+        juntar(extrairPlaylistsDeObjeto(data));
+      }
+    } catch (e) {}
+    // fallback: se estiver na própria página de playlists e o ytInitialData já estiver na memória
+    try {
+      if (window.ytInitialData) juntar(extrairPlaylistsDeObjeto(window.ytInitialData));
+    } catch (e) {}
+    return Array.from(mapa.entries()).map(([id, nome]) => ({ id, nome }));
+  };
 })();

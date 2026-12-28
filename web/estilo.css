@@ -47,9 +47,8 @@ html, body, ytd-app {
 }
 html[tela-claro], html[tela-claro] body { color-scheme: light; }
 
-/* fonte do sistema em tudo (os ícones do YouTube são SVG, não fonte) */
+/* suavização de fonte (mantém a tipografia nativa do YouTube) */
 *, *::before, *::after {
-  font-family: var(--tela-fonte) !important;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -126,9 +125,6 @@ ytd-video-preview, #video-preview, #mouseover-overlay, ytd-moving-thumbnail-rend
 /* título do vídeo e linha de dados */
 #video-title, .yt-lockup-metadata-view-model-wiz__title, .yt-lockup-metadata-view-model__title,
 h3.yt-lockup-metadata-view-model__heading-reset a {
-  font-family: var(--tela-fonte-titulo) !important;
-  font-weight: 600 !important;
-  letter-spacing: -.01em;
   color: var(--tela-texto) !important;
 }
 #metadata-line, .yt-content-metadata-view-model-wiz__metadata-text,
@@ -177,11 +173,6 @@ ytd-browse ytd-rich-grid-renderer > #contents > :not(ytd-rich-item-renderer):not
   grid-column: 1 / -1;
   margin: 0 !important;
 }
-/* título maior nos cartões de vídeo da grade */
-ytd-browse ytd-rich-grid-renderer .ytLockupMetadataViewModelTitle,
-ytd-browse ytd-rich-grid-renderer #video-title {
-  font-size: 16px !important; line-height: 22px !important;
-}
 ytd-browse ytd-rich-grid-renderer .ytContentMetadataViewModelMetadataText { font-size: 13px !important; }
 
 ytd-browse[page-subtype="subscriptions"] ytd-rich-grid-renderer > #header,
@@ -195,12 +186,18 @@ ytd-browse[page-subtype="subscriptions"] ytd-rich-grid-renderer > #title-contain
    e --ytd-watch-flexy-height-ratio; sem elas, 16:9). Vai de borda a borda; se a janela for baixa,
    o player diminui pra caber e fica centralizado. Assim não sobra faixa preta embaixo nem dos lados. */
 /* só na janela normal: tela cheia e modo cinema têm as regras deles (esta é mais específica e venceria) */
-html:not([tela-tela-cheia]):not([tela-cinema]) ytd-watch-flexy:not([fullscreen]) #full-bleed-container {
+html:not([tela-tela-cheia]):not([tela-cinema]) ytd-watch-flexy[theater]:not([fullscreen]) #full-bleed-container {
   background: transparent !important;
   width: min(100%, calc((100vh - var(--tela-topo) - 72px) * var(--ytd-watch-flexy-width-ratio, 16) / var(--ytd-watch-flexy-height-ratio, 9))) !important;
   aspect-ratio: var(--ytd-watch-flexy-width-ratio, 16) / var(--ytd-watch-flexy-height-ratio, 9);
   height: auto !important; min-height: 0 !important; max-height: none !important;
   margin: 0 auto !important;
+}
+html:not([tela-tela-cheia]):not([tela-cinema]) ytd-watch-flexy:not([theater]):not([fullscreen]) #full-bleed-container {
+  display: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  aspect-ratio: auto !important;
 }
 ytd-watch-flexy #full-bleed-container #player-full-bleed-container,
 ytd-watch-flexy #full-bleed-container #player-container,
@@ -215,44 +212,32 @@ ytd-watch-flexy #columns {
   box-sizing: border-box;
   gap: 40px;
 }
-ytd-watch-flexy[theater] #primary { padding-top: 26px !important; min-width: 0 !important; }
-ytd-watch-flexy[theater] #secondary {
+ytd-watch-flexy[theater] #primary,
+ytd-watch-flexy #primary { padding-top: 26px !important; min-width: 0 !important; }
+ytd-watch-flexy[theater] #secondary,
+ytd-watch-flexy #secondary {
   width: 420px !important; min-width: 420px !important; max-width: 420px !important;
   padding-top: 26px !important; padding-right: 0 !important;
 }
 @media (max-width: 1100px) {
-  ytd-watch-flexy[theater] #secondary { width: 340px !important; min-width: 340px !important; }
+  ytd-watch-flexy[theater] #secondary,
+  ytd-watch-flexy #secondary { width: 340px !important; min-width: 340px !important; }
 }
 
 /* "A seguir" em cima das recomendações, só por estilo */
 ytd-watch-flexy #secondary-inner::before {
   content: var(--tela-a-seguir, "A seguir");   /* o texto vem no idioma escolhido (tela.js) */
   display: block;
-  font-family: var(--tela-fonte-titulo);
   font-size: 22px; font-weight: 700; letter-spacing: -.015em;
   color: var(--tela-texto);
   margin: 0 0 16px;
 }
 
-/* título do vídeo grande */
-ytd-watch-metadata h1, ytd-watch-metadata #title h1 yt-formatted-string {
-  font-family: var(--tela-fonte-titulo) !important;
-  font-size: 28px !important; line-height: 34px !important;
-  font-weight: 700 !important; letter-spacing: -.02em;
-}
 /* descrição em cartão de vidro */
 ytd-watch-metadata #description, #description.ytd-watch-metadata {
   background: rgba(255,255,255,.06) !important;
   border-radius: var(--tela-raio) !important;
   border: 1px solid var(--tela-linha);
-}
-/* botões (curtir, compartilhar...) em pílula */
-ytd-watch-metadata yt-button-shape button, ytd-watch-metadata .yt-spec-button-shape-next--tonal {
-  background: rgba(255,255,255,.09) !important;
-  border-radius: 999px !important;
-}
-ytd-watch-metadata .yt-spec-button-shape-next--filled.yt-spec-button-shape-next--mono {
-  background: var(--tela-texto) !important; color: #000 !important;
 }
 
 /* recomendações: cada item vira um cartão mais arejado */
@@ -298,20 +283,13 @@ html, body, * { scrollbar-width: none !important; }
   --tela-vidro-borda: rgba(255,255,255,.14);
   --tela-vidro-brilho: inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(255,255,255,.05), 0 8px 24px rgba(0,0,0,.28);
 }
-ytd-watch-metadata yt-button-shape button, ytd-watch-metadata .yt-spec-button-shape-next--tonal,
 ytd-watch-metadata #description, #description.ytd-watch-metadata,
-ytd-comments-header-renderer #simple-box, ytd-commentbox,
-ytd-subscribe-button-renderer button, yt-subscribe-button-view-model button {
+ytd-comments-header-renderer #simple-box, ytd-commentbox {
   background: var(--tela-vidro) !important;
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid var(--tela-vidro-borda) !important;
   box-shadow: var(--tela-vidro-brilho) !important;
-}
-ytd-watch-metadata .yt-spec-button-shape-next--filled.yt-spec-button-shape-next--mono,
-ytd-subscribe-button-renderer .yt-spec-button-shape-next--filled {
-  background: rgba(255,255,255,.92) !important;
-  color: #000 !important;
 }
 ytd-commentbox, ytd-comments-header-renderer #simple-box { border-radius: 20px !important; padding: 12px 14px !important; }
 
@@ -410,9 +388,6 @@ ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer ytd-thumbnail im
   width: 100% !important; height: 100% !important; object-fit: cover;
 }
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #meta { padding-right: 36px !important; }
-ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #video-title {
-  font-size: 16px !important; line-height: 22px !important;
-}
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #menu {
   position: absolute !important; right: -6px; bottom: auto; top: calc((100% - 60px));
 }
@@ -424,14 +399,6 @@ html[tela-claro] {
   --tela-vidro-forte: rgba(250,250,252,.72);
   --tela-vidro-borda: rgba(0,0,0,.08);
   --tela-vidro-brilho: inset 0 1px 0 rgba(255,255,255,.9), inset 0 -1px 0 rgba(0,0,0,.03), 0 8px 24px rgba(0,0,0,.08);
-}
-html[tela-claro] ytd-watch-metadata yt-button-shape button, html[tela-claro] ytd-watch-metadata .yt-spec-button-shape-next--tonal {
-  background: rgba(0,0,0,.05) !important;
-  color: var(--tela-texto) !important;
-}
-html[tela-claro] ytd-watch-metadata .yt-spec-button-shape-next--filled.yt-spec-button-shape-next--mono,
-html[tela-claro] ytd-subscribe-button-renderer .yt-spec-button-shape-next--filled {
-  background: #1d1d1f !important; color: #fff !important;
 }
 html[tela-claro] ytd-watch-metadata #description, html[tela-claro] #description.ytd-watch-metadata {
   background: rgba(0,0,0,.04) !important;
@@ -484,8 +451,6 @@ ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #offer-button {
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #meta { padding: 0 36px 0 2px !important; }
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer h3 { margin: 0 0 4px !important; }
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #video-title {
-  font-family: var(--tela-fonte-titulo) !important;
-  font-size: 16px !important; line-height: 22px !important; font-weight: 600 !important;
   max-height: 44px; -webkit-line-clamp: 2;
 }
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #byline-container,
@@ -706,7 +671,7 @@ ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #content { paddi
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #meta { padding: 0 32px 0 44px !important; }
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer h3 { margin: 0 0 2px !important; }
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #video-title {
-  font-weight: 500 !important; margin: 0 !important;
+  margin: 0 !important;
 }
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer ytd-video-meta-block #metadata,
 ytd-browse[page-subtype="playlist"] ytd-playlist-video-renderer #byline-container,

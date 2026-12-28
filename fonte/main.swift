@@ -1,4 +1,4 @@
-// Brisa: um jeito calmo de assistir YouTube no Mac. Janela nativa (no macOS 26, barra em Liquid Glass)
+// MyTube: um jeito calmo de assistir YouTube no Mac. Janela nativa (no macOS 26, barra em Liquid Glass)
 // com o youtube.com por baixo, restilizado pelo web/estilo.css e com as regras do web/tela.js
 // (início = Inscrições, sem Shorts, recomendações ao lado dos comentários). Montar com ./montar.sh.
 // Não é afiliado ao YouTube nem ao Google.
@@ -81,13 +81,615 @@ final class Ponte: NSObject, WKScriptMessageHandler {
   func userContentController(_ uc: WKUserContentController, didReceive m: WKScriptMessage) { dono?.recebeu(m.body, de: m.webView) }
 }
 
+final class AbaExtra {
+  let id: String = UUID().uuidString
+  var web: WKWebView?
+  var url: URL
+  var titulo: String
+  var ultimaAtividade: Date = Date()
+  var tocarAoCarregar: Bool = false
+  var congelada: Bool { web == nil }
+  init(url: URL, titulo: String, web: WKWebView? = nil) {
+    self.url = url
+    self.titulo = titulo
+    self.web = web
+  }
+}
+
+final class PaginaWeb: WKWebView {
+  weak var dono: Janela?
+  override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+    super.willOpenMenu(menu, with: event)
+    guard let url = dono?.linkContextoURL, !url.isEmpty, let u = URL(string: url) else { return }
+    let item = NSMenuItem(title: tr("Abrir em Nova Aba"), action: #selector(abrirLinkEmNovaAba(_:)), keyEquivalent: "")
+    item.target = self
+    item.representedObject = u
+    item.image = NSImage(systemSymbolName: "plus.rectangle.on.rectangle", accessibilityDescription: nil)
+    menu.insertItem(item, at: 0)
+    menu.insertItem(.separator(), at: 1)
+  }
+  @objc private func abrirLinkEmNovaAba(_ sender: NSMenuItem) {
+    guard let u = sender.representedObject as? URL else { return }
+    dono?.abrirEmNovaAba(u, titulo: dono?.linkContextoTitulo ?? "", emFoco: false)
+  }
+}
+
+final class BotaoAba: NSView {
+  var aoClicar: (() -> Void)?
+  var aoFechar: (() -> Void)?
+  var aoCongelar: (() -> Void)?
+  var aoCongelarOutras: (() -> Void)?
+  let ativa: Bool
+  let fixa: Bool
+  let claro: Bool
+  let congelada: Bool
+  let icone = NSImageView()
+  let rotulo = NSTextField(labelWithString: "")
+  let fechar = NSButton()
+  private var emCima = false
+
+  init(titulo: String, simbolo: String, ativa: Bool, fixa: Bool, claro: Bool, congelada: Bool = false, dica: String? = nil) {
+    self.ativa = ativa
+    self.fixa = fixa
+    self.claro = claro
+    self.congelada = congelada
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.cornerRadius = 7
+    let textoDica = dica ?? titulo
+    toolTip = congelada ? "\(textoDica) — \(tr("Aba congelada (clique para carregar)"))" : textoDica
+    if congelada && !ativa { alphaValue = 0.72 }
+
+    let simboloEfetivo = (congelada && !fixa) ? "snowflake" : simbolo
+    icone.image = NSImage(systemSymbolName: simboloEfetivo, accessibilityDescription: textoDica.isEmpty ? nil : textoDica)
+    icone.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: ativa ? .semibold : .regular)
+    icone.contentTintColor = ativa ? (claro ? .labelColor : .white) : (claro ? .secondaryLabelColor : NSColor(white: 0.72, alpha: 1))
+    icone.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(icone)
+
+    if titulo.isEmpty {
+      NSLayoutConstraint.activate([
+        icone.centerXAnchor.constraint(equalTo: centerXAnchor),
+        icone.centerYAnchor.constraint(equalTo: centerYAnchor),
+        icone.widthAnchor.constraint(equalToConstant: 14),
+        icone.heightAnchor.constraint(equalToConstant: 14),
+      ])
+    } else {
+      rotulo.stringValue = titulo
+      rotulo.font = NSFont.systemFont(ofSize: 12, weight: ativa ? .semibold : .regular)
+      rotulo.textColor = ativa ? (claro ? .labelColor : .white) : (claro ? .secondaryLabelColor : NSColor(white: 0.76, alpha: 1))
+      rotulo.lineBreakMode = .byTruncatingTail
+      rotulo.maximumNumberOfLines = 1
+      rotulo.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(rotulo)
+
+      let padrao = [
+        icone.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+        icone.centerYAnchor.constraint(equalTo: centerYAnchor),
+        icone.widthAnchor.constraint(equalToConstant: 14),
+        icone.heightAnchor.constraint(equalToConstant: 14),
+        rotulo.leadingAnchor.constraint(equalTo: icone.trailingAnchor, constant: 6),
+        rotulo.centerYAnchor.constraint(equalTo: centerYAnchor),
+      ]
+      NSLayoutConstraint.activate(padrao)
+
+      if !fixa {
+        fechar.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: tr("Fechar aba"))
+        fechar.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .bold)
+        fechar.isBordered = false
+        fechar.bezelStyle = .inline
+        fechar.contentTintColor = ativa ? (claro ? .secondaryLabelColor : NSColor(white: 0.85, alpha: 1)) : (claro ? .tertiaryLabelColor : NSColor(white: 0.58, alpha: 1))
+        fechar.target = self
+        fechar.action = #selector(clicouFechar)
+        fechar.toolTip = tr("Fechar aba")
+        fechar.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(fechar)
+        NSLayoutConstraint.activate([
+          fechar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+          fechar.centerYAnchor.constraint(equalTo: centerYAnchor),
+          fechar.widthAnchor.constraint(equalToConstant: 16),
+          fechar.heightAnchor.constraint(equalToConstant: 16),
+          rotulo.trailingAnchor.constraint(equalTo: fechar.leadingAnchor, constant: -4),
+        ])
+      } else {
+        rotulo.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10).isActive = true
+      }
+    }
+    atualizarFundo()
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  func atualizarFundo() {
+    if ativa {
+      layer?.backgroundColor = (claro ? NSColor.white : NSColor(white: 1.0, alpha: 0.16)).cgColor
+      layer?.borderWidth = 0.5
+      layer?.borderColor = (claro ? NSColor(white: 0.0, alpha: 0.12) : NSColor(white: 1.0, alpha: 0.16)).cgColor
+    } else if emCima {
+      layer?.backgroundColor = (claro ? NSColor(white: 0.0, alpha: 0.06) : NSColor(white: 1.0, alpha: 0.08)).cgColor
+      layer?.borderWidth = 0
+    } else {
+      layer?.backgroundColor = NSColor.clear.cgColor
+      layer?.borderWidth = 0
+    }
+  }
+  override func updateTrackingAreas() {
+    trackingAreas.forEach(removeTrackingArea)
+    addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+  }
+  override func mouseEntered(with event: NSEvent) { emCima = true; atualizarFundo() }
+  override func mouseExited(with event: NSEvent) { emCima = false; atualizarFundo() }
+  override func mouseDown(with event: NSEvent) { aoClicar?() }
+  override func otherMouseDown(with event: NSEvent) {
+    if event.buttonNumber == 2 && !fixa { aoFechar?() }
+  }
+  override func menu(for event: NSEvent) -> NSMenu? {
+    guard !fixa else { return nil }
+    let m = NSMenu()
+    if !congelada {
+      let c = NSMenuItem(title: tr("Congelar esta aba"), action: #selector(clicouCongelar), keyEquivalent: "")
+      c.target = self
+      c.image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: nil)
+      m.addItem(c)
+    }
+    let o = NSMenuItem(title: tr("Congelar outras abas"), action: #selector(clicouCongelarOutras), keyEquivalent: "")
+    o.target = self
+    o.image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: nil)
+    m.addItem(o)
+    m.addItem(.separator())
+    let f = NSMenuItem(title: tr("Fechar aba"), action: #selector(clicouFechar), keyEquivalent: "")
+    f.target = self
+    f.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+    m.addItem(f)
+    return m
+  }
+  @objc private func clicouCongelar() { aoCongelar?() }
+  @objc private func clicouCongelarOutras() { aoCongelarOutras?() }
+  @objc private func clicouFechar() { aoFechar?() }
+}
+
 extension NSToolbarItem.Identifier {
   static let navegar = NSToolbarItem.Identifier("navegar")
+  static let home = NSToolbarItem.Identifier("home")
   static let secoes = NSToolbarItem.Identifier("secoes")
   static let busca = NSToolbarItem.Identifier("busca")
   static let conta = NSToolbarItem.Identifier("conta")
   static let tema = NSToolbarItem.Identifier("tema")
   static let cinema = NSToolbarItem.Identifier("cinema")
+}
+
+struct PlaylistPersonalizada {
+  let nome: String
+  let caminho: String
+  var dict: [String: String] { ["nome": nome, "caminho": caminho] }
+}
+
+final class PainelPlaylists: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
+  weak var dono: Janela?
+  var aoSalvar: (() -> Void)?
+  let tabela = NSTableView()
+  let spinner = NSProgressIndicator()
+  let statusLabel = NSTextField(labelWithString: "")
+  let btnSalvar = NSButton()
+  var itens: [(id: String, nome: String, caminho: String)] = []
+  var selecionadas = Set<String>()
+
+  init(dono: Janela) {
+    self.dono = dono
+    let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 420),
+                     styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    w.title = tr("Escolher playlists da sua conta")
+    w.isReleasedWhenClosed = false
+    super.init(window: w)
+    montarUI()
+    w.center()
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  func montarUI() {
+    guard let cv = window?.contentView else { return }
+
+    spinner.style = .spinning
+    spinner.controlSize = .small
+    spinner.isDisplayedWhenStopped = false
+    spinner.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(spinner)
+
+    statusLabel.font = .systemFont(ofSize: 12)
+    statusLabel.textColor = .secondaryLabelColor
+    statusLabel.lineBreakMode = .byWordWrapping
+    statusLabel.maximumNumberOfLines = 2
+    statusLabel.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(statusLabel)
+
+    let colCheck = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("sel"))
+    colCheck.width = 28
+    colCheck.title = ""
+    let colNome = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("nome"))
+    colNome.width = 370
+    colNome.title = ""
+    tabela.addTableColumn(colCheck)
+    tabela.addTableColumn(colNome)
+    tabela.headerView = nil
+    tabela.rowHeight = 30
+    tabela.dataSource = self
+    tabela.delegate = self
+
+    let scroll = NSScrollView()
+    scroll.documentView = tabela
+    scroll.hasVerticalScroller = true
+    scroll.borderType = .bezelBorder
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(scroll)
+
+    let btnManual = NSButton(title: tr("Colar link manualmente…"), target: self, action: #selector(clicouManual))
+    btnManual.bezelStyle = .rounded
+    btnManual.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(btnManual)
+
+    let btnAtualizar = NSButton(title: tr("Atualizar lista"), target: self, action: #selector(carregar))
+    btnAtualizar.bezelStyle = .rounded
+    btnAtualizar.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(btnAtualizar)
+
+    btnSalvar.title = tr("Salvar na barra")
+    btnSalvar.keyEquivalent = "\r"
+    btnSalvar.bezelStyle = .rounded
+    btnSalvar.target = self
+    btnSalvar.action = #selector(clicouSalvar)
+    btnSalvar.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(btnSalvar)
+
+    let btnCancelar = NSButton(title: tr("Cancelar"), target: self, action: #selector(clicouCancelar))
+    btnCancelar.bezelStyle = .rounded
+    btnCancelar.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(btnCancelar)
+
+    NSLayoutConstraint.activate([
+      spinner.topAnchor.constraint(equalTo: cv.topAnchor, constant: 15),
+      spinner.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 16),
+      statusLabel.centerYAnchor.constraint(equalTo: spinner.centerYAnchor),
+      statusLabel.leadingAnchor.constraint(equalTo: spinner.trailingAnchor, constant: 8),
+      statusLabel.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -16),
+
+      scroll.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 12),
+      scroll.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 16),
+      scroll.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -16),
+      scroll.bottomAnchor.constraint(equalTo: btnManual.topAnchor, constant: -12),
+
+      btnManual.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 16),
+      btnManual.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -14),
+      btnAtualizar.leadingAnchor.constraint(equalTo: btnManual.trailingAnchor, constant: 8),
+      btnAtualizar.centerYAnchor.constraint(equalTo: btnManual.centerYAnchor),
+
+      btnSalvar.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -16),
+      btnSalvar.centerYAnchor.constraint(equalTo: btnManual.centerYAnchor),
+      btnCancelar.trailingAnchor.constraint(equalTo: btnSalvar.leadingAnchor, constant: -8),
+      btnCancelar.centerYAnchor.constraint(equalTo: btnManual.centerYAnchor),
+    ])
+  }
+
+  func abrir(aoSalvar: (() -> Void)?) {
+    self.aoSalvar = aoSalvar
+    showWindow(nil)
+    window?.makeKeyAndOrderFront(nil)
+    carregar()
+  }
+
+  @objc func carregar() {
+    guard let d = dono else { return }
+    statusLabel.stringValue = tr("Carregando suas playlists…")
+    spinner.startAnimation(nil)
+    btnSalvar.isEnabled = false
+    let jaNaBarra = Set(d.playlistsPersonalizadas.map { $0.caminho })
+    selecionadas = jaNaBarra
+
+    d.buscarPlaylistsDaConta { [weak self] lista in
+      guard let self = self else { return }
+      self.spinner.stopAnimation(nil)
+      self.itens = lista.map { ($0.id, $0.nome, "/playlist?list=" + $0.id) }
+      // garante que playlists salvas anteriormente também apareçam marcadas
+      for p in d.playlistsPersonalizadas where !self.itens.contains(where: { $0.caminho == p.caminho }) {
+        let id = p.caminho.replacingOccurrences(of: "/playlist?list=", with: "")
+        self.itens.append((id, p.nome, p.caminho))
+      }
+      self.tabela.reloadData()
+      self.btnSalvar.isEnabled = true
+      if self.itens.isEmpty {
+        self.statusLabel.stringValue = tr("Nenhuma playlist encontrada. Verifique se você está logado na sua conta.")
+      } else {
+        self.statusLabel.stringValue = "\(self.itens.count) playlists"
+      }
+    }
+  }
+
+  @objc func alternouCheck(_ sender: NSButton) {
+    let r = sender.tag
+    guard r >= 0, r < itens.count else { return }
+    let caminho = itens[r].caminho
+    if sender.state == .on { selecionadas.insert(caminho) } else { selecionadas.remove(caminho) }
+  }
+
+  @objc func clicouSalvar() {
+    guard let d = dono else { return }
+    let atuais = Dictionary(uniqueKeysWithValues: d.playlistsPersonalizadas.map { ($0.caminho, $0) })
+    let mapaItens = Dictionary(uniqueKeysWithValues: itens.map { ($0.caminho, $0.nome) })
+
+    // remove as que foram desmarcadas
+    for (c, _) in atuais where !selecionadas.contains(c) {
+      d.removerPlaylistPersonalizada(c)
+    }
+    // adiciona as novas marcadas
+    var novas = d.playlistsPersonalizadas
+    var ordem = d.ordemAbas
+    for item in itens where selecionadas.contains(item.caminho) && !novas.contains(where: { $0.caminho == item.caminho }) {
+      let nome = mapaItens[item.caminho] ?? item.nome
+      novas.append(PlaylistPersonalizada(nome: nome, caminho: item.caminho))
+      if !ordem.isEmpty && !ordem.contains(item.caminho) { ordem.append(item.caminho) }
+    }
+    d.salvarPlaylistsPersonalizadas(novas)
+    if !ordem.isEmpty { d.salvarOrdemAbas(ordem) }
+    d.montarAbas()
+    aoSalvar?()
+    window?.close()
+  }
+
+  @objc func clicouManual() {
+    let cb = aoSalvar
+    window?.close()
+    dono?.abrirDialogoPlaylistManual(aoConcluir: cb)
+  }
+
+  @objc func clicouCancelar() { window?.close() }
+
+  func numberOfRows(in tableView: NSTableView) -> Int { itens.count }
+
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+    guard row < itens.count else { return nil }
+    let item = itens[row]
+    if tableColumn?.identifier.rawValue == "sel" {
+      let cb = NSButton(checkboxWithTitle: "", target: self, action: #selector(alternouCheck(_:)))
+      cb.tag = row
+      cb.state = selecionadas.contains(item.caminho) ? .on : .off
+      return cb
+    }
+    let cel = NSView()
+    let iv = NSImageView()
+    iv.image = NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)
+    iv.translatesAutoresizingMaskIntoConstraints = false
+    let tf = NSTextField(labelWithString: item.nome)
+    tf.font = .systemFont(ofSize: 13)
+    tf.lineBreakMode = .byTruncatingTail
+    tf.translatesAutoresizingMaskIntoConstraints = false
+    cel.addSubview(iv)
+    cel.addSubview(tf)
+    NSLayoutConstraint.activate([
+      iv.leadingAnchor.constraint(equalTo: cel.leadingAnchor, constant: 4),
+      iv.centerYAnchor.constraint(equalTo: cel.centerYAnchor),
+      iv.widthAnchor.constraint(equalToConstant: 18),
+      tf.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 8),
+      tf.trailingAnchor.constraint(equalTo: cel.trailingAnchor, constant: -8),
+      tf.centerYAnchor.constraint(equalTo: cel.centerYAnchor),
+    ])
+    return cel
+  }
+}
+
+final class PainelBarra: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
+  weak var dono: Janela?
+  let tabela = NSTableView()
+  let btnSubir = NSButton()
+  let btnDescer = NSButton()
+  let btnRemover = NSButton()
+  private let tipoArraste = NSPasteboard.PasteboardType("app.mytube.mac.barra-item")
+
+  init(dono: Janela) {
+    self.dono = dono
+    let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 420),
+                     styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    w.title = tr("Organizar barra de abas")
+    w.isReleasedWhenClosed = false
+    super.init(window: w)
+    montarUI()
+    w.center()
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  func montarUI() {
+    guard let cv = window?.contentView else { return }
+    let dica = NSTextField(labelWithString: tr("Arraste os itens ou use ↑ ↓ para reordenar"))
+    dica.font = .systemFont(ofSize: 12)
+    dica.textColor = .secondaryLabelColor
+    dica.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(dica)
+
+    let colCheck = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("visivel"))
+    colCheck.width = 28
+    colCheck.title = ""
+    let colNome = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("nome"))
+    colNome.width = 390
+    colNome.title = ""
+    tabela.addTableColumn(colCheck)
+    tabela.addTableColumn(colNome)
+    tabela.headerView = nil
+    tabela.rowHeight = 32
+    tabela.dataSource = self
+    tabela.delegate = self
+    tabela.registerForDraggedTypes([tipoArraste])
+    tabela.selectionHighlightStyle = .regular
+    tabela.target = self
+    tabela.action = #selector(atualizarBotoes)
+
+    let scroll = NSScrollView()
+    scroll.documentView = tabela
+    scroll.hasVerticalScroller = true
+    scroll.borderType = .bezelBorder
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(scroll)
+
+    let btnAdd = NSButton(title: "+ " + tr("Adicionar playlist à barra…"), target: self, action: #selector(clicouAdd))
+    btnAdd.bezelStyle = .rounded
+    btnAdd.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(btnAdd)
+
+    btnRemover.title = tr("Remover")
+    btnRemover.target = self
+    btnRemover.action = #selector(clicouRemover)
+    btnRemover.bezelStyle = .rounded
+    btnRemover.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(btnRemover)
+
+    btnSubir.image = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: tr("Subir"))
+    btnSubir.toolTip = tr("Subir")
+    btnSubir.target = self
+    btnSubir.action = #selector(clicouSubir)
+    btnSubir.bezelStyle = .rounded
+    btnSubir.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(btnSubir)
+
+    btnDescer.image = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: tr("Descer"))
+    btnDescer.toolTip = tr("Descer")
+    btnDescer.target = self
+    btnDescer.action = #selector(clicouDescer)
+    btnDescer.bezelStyle = .rounded
+    btnDescer.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(btnDescer)
+
+    let btnPadrao = NSButton(title: tr("Restaurar padrão"), target: self, action: #selector(clicouPadrao))
+    btnPadrao.bezelStyle = .rounded
+    btnPadrao.translatesAutoresizingMaskIntoConstraints = false
+    cv.addSubview(btnPadrao)
+
+    NSLayoutConstraint.activate([
+      dica.topAnchor.constraint(equalTo: cv.topAnchor, constant: 14),
+      dica.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 16),
+      dica.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -16),
+
+      scroll.topAnchor.constraint(equalTo: dica.bottomAnchor, constant: 10),
+      scroll.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 16),
+      scroll.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -16),
+      scroll.bottomAnchor.constraint(equalTo: btnAdd.topAnchor, constant: -12),
+
+      btnAdd.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 16),
+      btnAdd.bottomAnchor.constraint(equalTo: btnPadrao.topAnchor, constant: -10),
+
+      btnDescer.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -16),
+      btnDescer.centerYAnchor.constraint(equalTo: btnAdd.centerYAnchor),
+      btnSubir.trailingAnchor.constraint(equalTo: btnDescer.leadingAnchor, constant: -6),
+      btnSubir.centerYAnchor.constraint(equalTo: btnAdd.centerYAnchor),
+      btnRemover.trailingAnchor.constraint(equalTo: btnSubir.leadingAnchor, constant: -8),
+      btnRemover.centerYAnchor.constraint(equalTo: btnAdd.centerYAnchor),
+
+      btnPadrao.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 16),
+      btnPadrao.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -14),
+    ])
+    atualizarBotoes()
+  }
+
+  func recarregar(selecionar linha: Int? = nil) {
+    tabela.reloadData()
+    if let l = linha, l >= 0, l < (dono?.todasSecoes.count ?? 0) {
+      tabela.selectRowIndexes(IndexSet(integer: l), byExtendingSelection: false)
+    }
+    atualizarBotoes()
+  }
+
+  @objc func atualizarBotoes() {
+    guard let d = dono else { return }
+    let r = tabela.selectedRow
+    let itens = d.todasSecoes
+    let tem = r >= 0 && r < itens.count
+    btnSubir.isEnabled = tem && r > 0
+    btnDescer.isEnabled = tem && r < itens.count - 1
+    btnRemover.isEnabled = tem && d.ehPlaylistPersonalizada(itens[r].caminho)
+  }
+
+  @objc func clicouSubir() {
+    let r = tabela.selectedRow
+    guard r > 0 else { return }
+    dono?.moverAba(de: r, para: r - 1)
+    recarregar(selecionar: r - 1)
+  }
+  @objc func clicouDescer() {
+    guard let d = dono else { return }
+    let r = tabela.selectedRow
+    guard r >= 0, r + 1 < d.todasSecoes.count else { return }
+    d.moverAba(de: r, para: r + 1)
+    recarregar(selecionar: r + 1)
+  }
+  @objc func clicouRemover() {
+    guard let d = dono else { return }
+    let r = tabela.selectedRow
+    guard r >= 0, r < d.todasSecoes.count else { return }
+    d.removerPlaylistPersonalizada(d.todasSecoes[r].caminho)
+    recarregar()
+  }
+  @objc func clicouAdd() {
+    dono?.abrirDialogoAdicionarPlaylist { [weak self] in self?.recarregar() }
+  }
+  @objc func clicouPadrao() {
+    dono?.restaurarBarraPadrao()
+    recarregar()
+  }
+  @objc func alternouCheck(_ sender: NSButton) {
+    guard let d = dono else { return }
+    let r = sender.tag
+    guard r >= 0, r < d.todasSecoes.count else { return }
+    let caminho = d.todasSecoes[r].caminho
+    guard caminho != ABA_INICIAL else { sender.state = .on; return }
+    d.definirVisibilidadeAba(caminho, visivel: sender.state == .on)
+  }
+
+  func numberOfRows(in tableView: NSTableView) -> Int { dono?.todasSecoes.count ?? 0 }
+
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+    guard let d = dono, row < d.todasSecoes.count else { return nil }
+    let s = d.todasSecoes[row]
+    let fixa = s.caminho == ABA_INICIAL
+    if tableColumn?.identifier.rawValue == "visivel" {
+      let cb = NSButton(checkboxWithTitle: "", target: self, action: #selector(alternouCheck(_:)))
+      cb.tag = row
+      cb.state = (fixa || !d.abasOcultas.contains(s.caminho)) ? .on : .off
+      cb.isEnabled = !fixa
+      if fixa { cb.toolTip = tr("Inscrições fica sempre na barra") }
+      return cb
+    }
+    let cel = NSView()
+    let iv = NSImageView()
+    iv.image = NSImage(systemSymbolName: s.simbolo, accessibilityDescription: nil)
+    iv.translatesAutoresizingMaskIntoConstraints = false
+    let tf = NSTextField(labelWithString: d.ehPlaylistPersonalizada(s.caminho) ? s.nome : tr(s.nome))
+    tf.font = .systemFont(ofSize: 13)
+    tf.lineBreakMode = .byTruncatingTail
+    tf.translatesAutoresizingMaskIntoConstraints = false
+    cel.addSubview(iv)
+    cel.addSubview(tf)
+    NSLayoutConstraint.activate([
+      iv.leadingAnchor.constraint(equalTo: cel.leadingAnchor, constant: 4),
+      iv.centerYAnchor.constraint(equalTo: cel.centerYAnchor),
+      iv.widthAnchor.constraint(equalToConstant: 18),
+      tf.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 8),
+      tf.trailingAnchor.constraint(equalTo: cel.trailingAnchor, constant: -8),
+      tf.centerYAnchor.constraint(equalTo: cel.centerYAnchor),
+    ])
+    return cel
+  }
+
+  func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+    let pb = NSPasteboardItem()
+    pb.setString("\(row)", forType: tipoArraste)
+    return pb
+  }
+  func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+    if dropOperation == .above { return .move }
+    return []
+  }
+  func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+    guard let s = info.draggingPasteboard.string(forType: tipoArraste), let origem = Int(s) else { return false }
+    let destino = origem < row ? row - 1 : row
+    dono?.moverAba(de: origem, para: destino)
+    recarregar(selecionar: destino)
+    return true
+  }
 }
 
 final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, NSSearchFieldDelegate {
@@ -96,6 +698,19 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
   var web: WKWebView
   var paginas: [String: WKWebView] = [:]
   var abaAtual = ABA_INICIAL
+  var ultimaSecaoUsada: String? = nil
+  var abasExtras: [AbaExtra] = []
+  var abaExtraAtivaID: String? = nil
+  var linkContextoURL = ""
+  var linkContextoTitulo = ""
+  let barraAbas = NSVisualEffectView()
+  let pilhaAbas = NSStackView()
+  let rolagemAbas = NSScrollView()
+  let bordaBarraAbas = NSView()
+  let botaoNovaAba = NSButton()
+  let alturaBarraAbasFixa: CGFloat = 32
+  var barraAbasVisivel: Bool { !cinema }
+  var alturaBarraAbasAtual: CGFloat { barraAbasVisivel ? alturaBarraAbasFixa : 0 }
   let conteudo = WKUserContentController()
   let fundo = NSView()
   // observadores de cada página, liberados junto com ela (antes só cresciam)
@@ -105,9 +720,12 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
   var filaPre: [String] = []
   weak var carregandoPre: WKWebView?
   var comecouPre = false
-  var relogioAtualizar: Timer?
+  var relogioCongelar: Timer?
   let navegar = NSSegmentedControl()
   let secoes = NSSegmentedControl()
+  var botaoHome: NSToolbarItem?
+  var painelBarra: PainelBarra?
+  var painelPlaylists: PainelPlaylists?
   var busca: NSSearchToolbarItem?
   var botaoTema: NSToolbarItem?
   var botaoCinema: NSToolbarItem?
@@ -123,7 +741,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     let semRec = UserDefaults.standard.bool(forKey: "semRecomendacoes")
     let fonte = "if (/(^|\\.)youtube\\.com$/.test(location.hostname) && location.hostname !== 'music.youtube.com') {\nconst TELA_CLARO = \(claro);\nconst TELA_SEM_REC = \(semRec);\nconst TELA_TEXTOS = \(textoDaPaginaJSON());\nconst TELA_CSS = \(textoJS(recurso("estilo", "css")));\n\(recurso("tela", "js"))\n}"
     uc.addUserScript(WKUserScript(source: fonte, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    // no YouTube Music o estilo do Brisa não entra (quebraria a página dele): só some a barra de rolagem,
+    // no YouTube Music o estilo do MyTube não entra (quebraria a página dele): só some a barra de rolagem,
     // como no resto do app. A rolagem continua pelo trackpad e pelo mouse.
     let musica = """
       if (location.hostname === 'music.youtube.com') {
@@ -145,7 +763,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     cfg.preferences.isElementFullscreenEnabled = true
     cfg.mediaTypesRequiringUserActionForPlayback = []
     cfg.allowsAirPlayForMediaPlayback = true
-    let v = WKWebView(frame: .zero, configuration: cfg)
+    let v = PaginaWeb(frame: .zero, configuration: cfg)
     v.customUserAgent = AGENTE
     v.allowsBackForwardNavigationGestures = true
     v.allowsMagnification = true
@@ -165,7 +783,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
                      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                      backing: .buffered, defer: false)
-    w.title = "Brisa"
+    w.title = "MyTube"
     w.titleVisibility = .hidden
     w.titlebarAppearsTransparent = true
     w.titlebarSeparatorStyle = .none
@@ -179,8 +797,8 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     fundo.addSubview(alca)
     w.contentView = fundo
     w.delegate = self
-    if !w.setFrameUsingName("JanelaBrisa") { w.center() }
-    w.setFrameAutosaveName("JanelaBrisa")
+    if !w.setFrameUsingName("JanelaMyTube") { w.center() }
+    w.setFrameAutosaveName("JanelaMyTube")
 
     let barra = NSToolbar(identifier: "barra")
     barra.delegate = self
@@ -198,52 +816,461 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
       self.web.evaluateJavaScript("window.telaMostrarControles && window.telaMostrarControles()")
     }
     posicionarAlca()
+    configurarBarraAbas()
+    let urlInicial = restaurarSessao()
     prepararPagina(web)
-    paginas[ABA_INICIAL] = web
+    paginas[abaAtual] = web
+    montarAbas()
+    atualizarBarraAbas()
     mostrar(web)
     aplicarTemaNaJanela()
-    avisarIdiomaAoYouTube { [weak self] in self?.web.load(URLRequest(url: INICIO)) }
-    // a cada 10 min, as abas pré-carregadas que estão paradas na página inicial delas se atualizam por trás
-    relogioAtualizar = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in self?.atualizarAbasPorTras() }
+    avisarIdiomaAoYouTube { [weak self] in self?.web.load(URLRequest(url: urlInicial)) }
+    // a cada 60 s, congela automaticamente abas de vídeo paradas há mais que o limite escolhido
+    relogioCongelar = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.verificarCongelamentoAutomatico() }
     ligarDepuracao()
   }
 
   // ---------- páginas por aba e pré-carregamento ----------
-  func prepararPagina(_ v: WKWebView) {
-    v.frame = fundo.bounds
+  var todasAsPaginas: [WKWebView] { Array(paginas.values) + abasExtras.compactMap { $0.web } }
+
+  func configurarBarraAbas() {
+    barraAbas.material = .headerView
+    barraAbas.blendingMode = .withinWindow
+    barraAbas.state = .active
+    barraAbas.isHidden = true
+
+    bordaBarraAbas.wantsLayer = true
+    barraAbas.addSubview(bordaBarraAbas)
+
+    rolagemAbas.drawsBackground = false
+    rolagemAbas.hasVerticalScroller = false
+    rolagemAbas.hasHorizontalScroller = false
+    rolagemAbas.borderType = .noBorder
+    rolagemAbas.automaticallyAdjustsContentInsets = false
+
+    pilhaAbas.orientation = .horizontal
+    pilhaAbas.alignment = .centerY
+    pilhaAbas.spacing = 4
+    pilhaAbas.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+    pilhaAbas.translatesAutoresizingMaskIntoConstraints = false
+
+    let doc = NSView(frame: .zero)
+    doc.translatesAutoresizingMaskIntoConstraints = false
+    doc.addSubview(pilhaAbas)
+    NSLayoutConstraint.activate([
+      pilhaAbas.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+      pilhaAbas.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+      pilhaAbas.topAnchor.constraint(equalTo: doc.topAnchor),
+      pilhaAbas.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+      pilhaAbas.heightAnchor.constraint(equalToConstant: alturaBarraAbasFixa),
+    ])
+    rolagemAbas.documentView = doc
+    barraAbas.addSubview(rolagemAbas)
+
+    botaoNovaAba.image = NSImage(systemSymbolName: "plus", accessibilityDescription: tr("Nova Aba"))
+    botaoNovaAba.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+    botaoNovaAba.isBordered = false
+    botaoNovaAba.target = self
+    botaoNovaAba.action = #selector(novaAbaVazia)
+    botaoNovaAba.toolTip = tr("Nova aba de vídeo (⌘T)")
+    barraAbas.addSubview(botaoNovaAba)
+
+    fundo.addSubview(barraAbas, positioned: .below, relativeTo: alca)
+    posicionarBarraAbas()
+  }
+
+  func posicionarBarraAbas() {
+    guard let w = window else { return }
+    let barraTopo = max(0, w.frame.height - w.contentLayoutRect.height)
+    let visivel = barraAbasVisivel
+    barraAbas.isHidden = !visivel
+    if visivel {
+      barraAbas.frame = NSRect(x: 0, y: max(0, fundo.bounds.height - barraTopo - alturaBarraAbasFixa),
+                               width: fundo.bounds.width, height: alturaBarraAbasFixa)
+      bordaBarraAbas.frame = NSRect(x: 0, y: 0, width: barraAbas.bounds.width, height: 1)
+      bordaBarraAbas.layer?.backgroundColor = (claro ? NSColor(white: 0.0, alpha: 0.10) : NSColor(white: 1.0, alpha: 0.12)).cgColor
+      botaoNovaAba.frame = NSRect(x: barraAbas.bounds.width - 34, y: 3, width: 26, height: 26)
+      rolagemAbas.frame = NSRect(x: 0, y: 0, width: max(0, barraAbas.bounds.width - 38), height: alturaBarraAbasFixa)
+      botaoNovaAba.contentTintColor = claro ? .labelColor : NSColor(white: 0.85, alpha: 1)
+    }
+    for v in todasAsPaginas { ajustarMolduraDaPagina(v) }
+  }
+
+  func atualizarBarraAbas() {
+    pilhaAbas.arrangedSubviews.forEach { pilhaAbas.removeArrangedSubview($0); $0.removeFromSuperview() }
+    posicionarBarraAbas()
+
+    let secaoAtual = todasSecoes.first { $0.caminho == abaAtual } ?? SECOES[0]
+    let btnSecao = BotaoAba(titulo: "", simbolo: abaExtraAtivaID == nil ? "house.fill" : "house",
+                            ativa: abaExtraAtivaID == nil, fixa: true, claro: claro,
+                            dica: nomeDaSecao(secaoAtual))
+    btnSecao.translatesAutoresizingMaskIntoConstraints = false
+    btnSecao.heightAnchor.constraint(equalToConstant: 24).isActive = true
+    btnSecao.widthAnchor.constraint(equalToConstant: 30).isActive = true
+    btnSecao.aoClicar = { [weak self] in
+      guard let self = self else { return }
+      if self.abaExtraAtivaID != nil {
+        self.voltarParaSecaoAtual()
+      } else {
+        self.irParaHome()
+      }
+    }
+    pilhaAbas.addArrangedSubview(btnSecao)
+
+    if !abasExtras.isEmpty {
+      let separador = NSView()
+      separador.wantsLayer = true
+      separador.layer?.backgroundColor = (claro ? NSColor(white: 0, alpha: 0.15) : NSColor(white: 1, alpha: 0.16)).cgColor
+      separador.translatesAutoresizingMaskIntoConstraints = false
+      NSLayoutConstraint.activate([
+        separador.widthAnchor.constraint(equalToConstant: 1),
+        separador.heightAnchor.constraint(equalToConstant: 16),
+      ])
+      pilhaAbas.addArrangedSubview(separador)
+    }
+
+    for aba in abasExtras {
+      let ativa = abaExtraAtivaID == aba.id
+      let tituloLimpo = aba.titulo.isEmpty ? (aba.congelada ? tr("Vídeo") : tr("Carregando…")) : aba.titulo
+      let simbolo = aba.congelada ? "snowflake" : (ativa ? "play.rectangle.fill" : "play.rectangle")
+      let btn = BotaoAba(titulo: tituloLimpo, simbolo: simbolo,
+                         ativa: ativa, fixa: false, claro: claro, congelada: aba.congelada)
+      btn.translatesAutoresizingMaskIntoConstraints = false
+      btn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+      let w = btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 110)
+      w.priority = .defaultHigh
+      w.isActive = true
+      btn.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
+      btn.aoClicar = { [weak self] in self?.ativarAbaExtra(aba.id, tocarSeCongelada: true) }
+      btn.aoFechar = { [weak self] in self?.fecharAbaExtra(aba.id) }
+      btn.aoCongelar = { [weak self] in self?.congelarAbaExtra(aba.id) }
+      btn.aoCongelarOutras = { [weak self] in self?.congelarOutrasAbas(exceto: aba.id) }
+      pilhaAbas.addArrangedSubview(btn)
+    }
+    pilhaAbas.layoutSubtreeIfNeeded()
+    if let doc = rolagemAbas.documentView {
+      let tamanho = pilhaAbas.fittingSize
+      doc.frame = NSRect(x: 0, y: 0, width: max(rolagemAbas.bounds.width, tamanho.width), height: alturaBarraAbasFixa)
+    }
+  }
+
+  func ajustarMolduraDaPagina(_ v: WKWebView) {
+    guard let w = window else { return }
+    let barraTopo = max(0, w.frame.height - w.contentLayoutRect.height)
+    if barraAbasVisivel {
+      let topoOcupado = barraTopo + alturaBarraAbasFixa
+      v.frame = NSRect(x: 0, y: 0, width: fundo.bounds.width, height: max(0, fundo.bounds.height - topoOcupado))
+    } else if paginaDaMusica(v) {
+      v.frame = NSRect(x: 0, y: 0, width: fundo.bounds.width, height: max(0, fundo.bounds.height - barraTopo))
+    } else {
+      v.frame = fundo.bounds
+    }
     v.autoresizingMask = [.width, .height]
-    if paginaDaMusica(v) { ajustarMolduraDaMusica() }
+  }
+
+  func prepararPagina(_ v: WKWebView) {
+    if let pw = v as? PaginaWeb { pw.dono = self }
+    ajustarMolduraDaPagina(v)
     v.navigationDelegate = self
     v.uiDelegate = self
     v.underPageBackgroundColor = corDeFundo
     v.appearance = aparenciaDaPagina(v)
-    // as de trás ficam transparentes (não escondidas): assim o navegador continua desenhando
-    // a página delas, e a troca de aba já mostra tudo pronto
-    v.alphaValue = 0
-    // página nova entra por baixo de todas: transparente, ela ainda recebe clique e rolagem se ficar na frente
+    // páginas inativas ficam escondidas (isHidden) para interromper renderização de GPU e economizar RAM;
+    // exceção: a aba Música usa alphaValue = 0 quando em segundo plano para nunca cortar o áudio.
+    v.isHidden = true
+    v.alphaValue = 1
     fundo.addSubview(v, positioned: .below, relativeTo: nil)
     olhos[ObjectIdentifier(v)] = [
       v.observe(\.url, options: [.new]) { [weak self, weak v] _, _ in
-        guard let self = self, let v = v, v === self.web else { return }
-        self.marcarSecao()
+        guard let self = self, let v = v else { return }
+        if let aba = self.abasExtras.first(where: { $0.web === v }), let u = v.url, hostDeDentro(u.host) {
+          aba.url = u
+        }
+        if v === self.web {
+          self.marcarSecao()
+          self.salvarSessao()
+        }
+      },
+      v.observe(\.title, options: [.new]) { [weak self, weak v] _, _ in
+        guard let self = self, let v = v else { return }
+        self.atualizarTituloDaAbaExtra(v)
       },
       v.observe(\.canGoBack) { [weak self, weak v] _, _ in if let self = self, v === self.web { self.atualizarSetas() } },
       v.observe(\.canGoForward) { [weak self, weak v] _, _ in if let self = self, v === self.web { self.atualizarSetas() } },
     ]
   }
+
+  func atualizarTituloDaAbaExtra(_ v: WKWebView) {
+    guard let aba = abasExtras.first(where: { $0.web === v }) else { return }
+    var t = (v.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    for sufixo in [" - YouTube", " - YouTube Music"] where t.hasSuffix(sufixo) {
+      t = String(t.dropLast(sufixo.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    if t.isEmpty { return }
+    if aba.titulo != t {
+      aba.titulo = t
+      atualizarBarraAbas()
+      salvarSessao()
+    }
+  }
+
   // a página do YouTube Music fica abaixo da barra de vidro, em vez de por baixo dela
   var paginaMusica: WKWebView? { paginas[ABA_MUSICA] }
   func paginaDaMusica(_ v: WKWebView) -> Bool { v === paginaMusica }
   func ajustarMolduraDaMusica() {
-    guard let v = paginaMusica, let w = window else { return }
-    let barra = max(0, w.frame.height - w.contentLayoutRect.height)
-    v.frame = NSRect(x: 0, y: 0, width: fundo.bounds.width, height: max(0, fundo.bounds.height - barra))
-    v.autoresizingMask = [.width, .height]
+    guard let v = paginaMusica else { return }
+    ajustarMolduraDaPagina(v)
   }
   func mostrar(_ v: WKWebView) {
-    fundo.addSubview(v, positioned: .below, relativeTo: alca)   // vai pra frente das outras páginas
-    for p in paginas.values where p !== v { p.alphaValue = 0 }
+    let ref: NSView = barraAbasVisivel ? barraAbas : alca
+    fundo.addSubview(v, positioned: .below, relativeTo: ref)   // vai pra frente das outras páginas
+    for p in todasAsPaginas where p !== v {
+      if paginaDaMusica(p) || abasExtras.contains(where: { $0.web === p }) {
+        p.isHidden = false
+        p.alphaValue = 0
+      } else {
+        p.isHidden = true
+        p.alphaValue = 1
+      }
+    }
+    v.isHidden = false
     v.alphaValue = 1
+  }
+
+  // ---------- abas extras para múltiplos vídeos (lazy / congelamento estilo TabFreeze) ----------
+  @objc func novaAbaVazia() {
+    abrirEmNovaAba(INICIO, emFoco: true)
+  }
+
+  func abrirEmNovaAba(_ url: URL, titulo: String = "", emFoco: Bool = true) {
+    var destino = url
+    if hostDeDentro(url.host), url.path.hasPrefix("/shorts/") {
+      let id = url.path.dropFirst("/shorts/".count).split(separator: "/").first.map(String.init) ?? ""
+      let valido = !id.isEmpty && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+      if let u = URL(string: SITE + (valido ? "/watch?v=" + id : ABA_INICIAL)) { destino = u }
+    }
+    if emFoco, destino.path == "/watch",
+       let videoID = URLComponents(url: destino, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "v" })?.value,
+       !videoID.isEmpty,
+       let existente = abasExtras.first(where: { aba in
+         let u = (aba.web?.url).flatMap { hostDeDentro($0.host) ? $0 : nil } ?? aba.url
+         return u.path == "/watch" && URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "v" })?.value == videoID
+       }) {
+      ativarAbaExtra(existente.id, tocarSeCongelada: true)
+      return
+    }
+    let tituloInicial = titulo.trimmingCharacters(in: .whitespacesAndNewlines)
+    let rotulo = tituloInicial.isEmpty ? (emFoco ? tr("Carregando…") : tr("Vídeo")) : tituloInicial
+    let aba = AbaExtra(url: destino, titulo: rotulo, web: nil)
+    abasExtras.append(aba)
+    if emFoco {
+      ativarAbaExtra(aba.id, tocarSeCongelada: true)
+    } else {
+      // aberta em segundo plano: fica congelada (0 MB de WebView) até o usuário entrar na guia
+      atualizarBarraAbas()
+      salvarSessao()
+    }
+  }
+
+  func ativarAbaExtra(_ id: String, tocarSeCongelada: Bool = true) {
+    guard let aba = abasExtras.first(where: { $0.id == id }) else { return }
+    if cinema { sairCinema() }
+    if abaExtraAtivaID != id {
+      if let idAnt = abaExtraAtivaID, let ant = abasExtras.first(where: { $0.id == idAnt }) {
+        ant.ultimaAtividade = Date()
+      }
+    }
+    if aba.web == nil {
+      let v = Janela.novaPagina(conteudo)
+      aba.web = v
+      prepararPagina(v)
+      aba.tocarAoCarregar = tocarSeCongelada && aba.url.path == "/watch"
+      v.load(URLRequest(url: aba.url))
+    }
+    guard let v = aba.web else { return }
+    abaExtraAtivaID = id
+    aba.ultimaAtividade = Date()
+    web = v
+    if caidas.remove(ObjectIdentifier(web)) != nil { web.reload() }
+    atualizarBarraAbas()
+    mostrar(web)
+    aplicarTemaNaJanela()
+    atualizarSetas()
+    marcarSecao()
+    avisarAlturaDaBarra(forcar: true, em: web)
+    window?.makeFirstResponder(web)
+    salvarSessao()
+  }
+
+  func voltarParaSecaoAtual() {
+    if cinema { sairCinema() }
+    if let idAnt = abaExtraAtivaID, let ant = abasExtras.first(where: { $0.id == idAnt }) {
+      ant.ultimaAtividade = Date()
+    }
+    abaExtraAtivaID = nil
+    let v = paginas[abaAtual] ?? criarPagina(abaAtual)
+    if caidas.remove(ObjectIdentifier(v)) != nil { v.reload() }
+    web = v
+    atualizarBarraAbas()
+    mostrar(v)
+    aplicarTemaNaJanela()
+    atualizarSetas()
+    marcarSecao()
+    avisarAlturaDaBarra(forcar: true, em: v)
+    window?.makeFirstResponder(v)
+    salvarSessao()
+  }
+
+  func congelarAbaExtra(_ id: String) {
+    guard id != abaExtraAtivaID, let aba = abasExtras.first(where: { $0.id == id }) else { return }
+    if let v = aba.web {
+      if let u = v.url, hostDeDentro(u.host) { aba.url = u }
+      atualizarTituloDaAbaExtra(v)
+      pausarVideos(v)
+      v.stopLoading()
+      v.loadHTMLString("", baseURL: nil)
+      v.removeFromSuperview()
+      olhos[ObjectIdentifier(v)] = nil
+      caidas.remove(ObjectIdentifier(v))
+      aba.web = nil
+      aba.tocarAoCarregar = false
+    }
+    atualizarBarraAbas()
+    salvarSessao()
+  }
+
+  func congelarOutrasAbas(exceto id: String) {
+    for aba in abasExtras where aba.id != id && aba.id != abaExtraAtivaID && !aba.congelada {
+      congelarAbaExtra(aba.id)
+    }
+  }
+
+  var minutosCongelar: Int {
+    guard UserDefaults.standard.object(forKey: "congelarMinutos") != nil else { return 15 }
+    return UserDefaults.standard.integer(forKey: "congelarMinutos")
+  }
+  @objc func escolherCongelar(_ m: NSMenuItem) {
+    UserDefaults.standard.set(m.tag, forKey: "congelarMinutos")
+  }
+  func verificarCongelamentoAutomatico() {
+    let min = minutosCongelar
+    guard min > 0 else { return }
+    let limite = TimeInterval(min * 60)
+    let agora = Date()
+    for aba in abasExtras where !aba.congelada && aba.id != abaExtraAtivaID {
+      if agora.timeIntervalSince(aba.ultimaAtividade) >= limite, let v = aba.web {
+        v.evaluateJavaScript("Array.from(document.querySelectorAll('audio,video')).some(m => !m.paused && !m.ended)") { [weak self, weak aba] r, _ in
+          guard let self = self, let aba = aba, !aba.congelada, aba.id != self.abaExtraAtivaID else { return }
+          if (r as? Bool) == true {
+            aba.ultimaAtividade = Date()
+          } else {
+            self.congelarAbaExtra(aba.id)
+          }
+        }
+      }
+    }
+  }
+
+  func tocarVideo(_ v: WKWebView) {
+    let js = "(function(){var p=document.getElementById('movie_player');if(p&&p.playVideo){p.playVideo();}var vid=document.querySelector('video');if(vid&&vid.paused){var pr=vid.play();if(pr&&pr.catch)pr.catch(function(){});}})()"
+    v.evaluateJavaScript(js)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self, weak v] in
+      guard let self = self, let v = v, v === self.web else { return }
+      v.evaluateJavaScript("(function(){var vid=document.querySelector('video');if(vid&&vid.paused){var p=document.getElementById('movie_player');if(p&&p.playVideo)p.playVideo();else{var pr=vid.play();if(pr&&pr.catch)pr.catch(function(){});}}})()")
+    }
+  }
+
+  func fecharAbaExtra(_ id: String) {
+    guard let idx = abasExtras.firstIndex(where: { $0.id == id }) else { return }
+    let aba = abasExtras.remove(at: idx)
+    let eraAtiva = (abaExtraAtivaID == id)
+    if let v = aba.web {
+      pausarVideos(v)
+      v.stopLoading()
+      v.loadHTMLString("", baseURL: nil)
+      v.removeFromSuperview()
+      olhos[ObjectIdentifier(v)] = nil
+      caidas.remove(ObjectIdentifier(v))
+      aba.web = nil
+    }
+
+    if eraAtiva {
+      if !abasExtras.isEmpty {
+        let proximoIdx = min(idx, abasExtras.count - 1)
+        abaExtraAtivaID = nil
+        ativarAbaExtra(abasExtras[proximoIdx].id, tocarSeCongelada: true)
+      } else {
+        voltarParaSecaoAtual()
+      }
+    } else {
+      atualizarBarraAbas()
+      avisarAlturaDaBarra(forcar: true)
+      salvarSessao()
+    }
+  }
+
+  // ---------- salvar e restaurar sessão (home/seção + guias congeladas) ----------
+  func salvarSessao() {
+    var dados: [String: Any] = ["secaoAtual": abaAtual]
+    if let u = paginas[abaAtual]?.url, hostDeDentro(u.host) {
+      dados["urlSecaoAtual"] = u.absoluteString
+    }
+    let extras: [[String: String]] = abasExtras.map { aba in
+      let u = (aba.web?.url).flatMap { hostDeDentro($0.host) ? $0 : nil } ?? aba.url
+      return ["url": u.absoluteString, "titulo": aba.titulo]
+    }
+    dados["abasExtras"] = extras
+    UserDefaults.standard.set(dados, forKey: "sessaoMyTube")
+  }
+
+  func restaurarSessao() -> URL {
+    guard let dados = UserDefaults.standard.dictionary(forKey: "sessaoMyTube") else {
+      return enderecoDaAba(abaAtual)
+    }
+    if let extras = dados["abasExtras"] as? [[String: String]] {
+      abasExtras = extras.compactMap { item in
+        guard let s = item["url"], let u = URL(string: s), hostDeDentro(u.host) else { return nil }
+        let t = (item["titulo"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return AbaExtra(url: u, titulo: t.isEmpty ? tr("Vídeo") : t, web: nil)
+      }
+    }
+    if let sec = dados["secaoAtual"] as? String, todasSecoes.contains(where: { $0.caminho == sec }) {
+      abaAtual = sec
+    } else {
+      abaAtual = ABA_INICIAL
+    }
+    if let urlStr = dados["urlSecaoAtual"] as? String, let u = URL(string: urlStr), hostDeDentro(u.host) {
+      return u
+    }
+    return enderecoDaAba(abaAtual)
+  }
+
+  @objc func fecharAbaAtual() {
+    if let id = abaExtraAtivaID {
+      fecharAbaExtra(id)
+    } else {
+      window?.performClose(nil)
+    }
+  }
+
+  @objc func proximaAba() {
+    guard !abasExtras.isEmpty else { return }
+    if let id = abaExtraAtivaID, let idx = abasExtras.firstIndex(where: { $0.id == id }) {
+      if idx + 1 < abasExtras.count { ativarAbaExtra(abasExtras[idx + 1].id) }
+      else { voltarParaSecaoAtual() }
+    } else {
+      ativarAbaExtra(abasExtras[0].id)
+    }
+  }
+
+  @objc func abaAnterior() {
+    guard !abasExtras.isEmpty else { return }
+    if let id = abaExtraAtivaID, let idx = abasExtras.firstIndex(where: { $0.id == id }) {
+      if idx > 0 { ativarAbaExtra(abasExtras[idx - 1].id) }
+      else { voltarParaSecaoAtual() }
+    } else {
+      ativarAbaExtra(abasExtras[abasExtras.count - 1].id)
+    }
   }
   @discardableResult func criarPagina(_ caminho: String) -> WKWebView {
     if let v = paginas[caminho] { return v }
@@ -292,13 +1319,31 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     comecarPreCarregamento()
   }
   func descartarPagina(_ caminho: String, _ v: WKWebView) {
+    v.stopLoading()
+    v.loadHTMLString("", baseURL: nil)
     v.removeFromSuperview()
     olhos[ObjectIdentifier(v)] = nil
     caidas.remove(ObjectIdentifier(v))
     paginas[caminho] = nil
   }
-  func atualizarAbasPorTras() {
-    for (c, v) in paginas where v !== web && caminhoDe(v) == c && !v.isLoading && !caidas.contains(ObjectIdentifier(v)) { v.reload() }
+  // Cache LRU enxuto: mantém apenas a seção ativa + a última seção usada (+ Música se estiver tocando)
+  func limparSecoesAntigas() {
+    guard modoPre == "desligado" else { return }
+    let manter = Set([abaAtual, ultimaSecaoUsada].compactMap { $0 })
+    for (c, v) in paginas where !manter.contains(c) {
+      if c == ABA_MUSICA {
+        v.evaluateJavaScript("Array.from(document.querySelectorAll('audio,video')).some(m => !m.paused && !m.ended)") { [weak self, weak v] r, _ in
+          guard let self = self, let v = v, self.paginas[c] === v else { return }
+          if (r as? Bool) == true { return }
+          let manterAgora = Set([self.abaAtual, self.ultimaSecaoUsada].compactMap { $0 })
+          if !manterAgora.contains(c) && self.modoPre == "desligado" {
+            self.descartarPagina(c, v)
+          }
+        }
+      } else {
+        descartarPagina(c, v)
+      }
+    }
   }
   func caminhoDe(_ v: WKWebView) -> String? {
     guard let u = v.url else { return nil }
@@ -311,7 +1356,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
 
   // ---------- barra de ferramentas (o macOS 26 desenha cada grupo em vidro) ----------
   func toolbarDefaultItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] {
-    [.navegar, .flexibleSpace, .secoes, .flexibleSpace, .cinema, .busca, .tema, .conta]
+    [.navegar, .home, .flexibleSpace, .secoes, .flexibleSpace, .cinema, .busca, .tema, .conta]
   }
   func toolbarAllowedItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(t) }
 
@@ -331,6 +1376,16 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
       item.view = navegar
       item.label = tr("Navegar")
       atualizarSetas()
+      return item
+    case .home:
+      let item = NSToolbarItem(itemIdentifier: id)
+      item.label = tr("Início")
+      item.toolTip = tr("Ir para a página inicial (⌘⇧H)")
+      item.image = NSImage(systemSymbolName: "house", accessibilityDescription: tr("Início"))
+      item.target = self
+      item.action = #selector(irParaHome)
+      item.isBordered = true
+      botaoHome = item
       return item
     case .secoes:
       secoes.trackingMode = .selectOne
@@ -398,7 +1453,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
   @objc func zoomNormal() { mudarZoom(1) }
   func mudarZoom(_ z: CGFloat) {
     let novo = (min(2.0, max(0.5, z)) * 10).rounded() / 10
-    for v in paginas.values { v.pageZoom = novo }
+    for v in todasAsPaginas { v.pageZoom = novo }
     UserDefaults.standard.set(Double(novo), forKey: "zoom")
     avisarAlturaDaBarra()
   }
@@ -473,6 +1528,16 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     let nota = NSMenuItem(title: tr("Cada aba carregada usa uns 400 a 650 MB de memória"), action: nil, keyEquivalent: "")
     nota.isEnabled = false
     sub(tr("Pré-carregar abas"), "bolt.horizontal", itensPre + [.separator(), nota])
+    let opcoesCongelar: [(Int, String)] = [(0, tr("Desligado")),
+                                           (5, tr("5 minutos")),
+                                           (15, tr("15 minutos")),
+                                           (30, tr("30 minutos"))]
+    let itensCongelar = opcoesCongelar.map { (mins, nome) -> NSMenuItem in
+      let i = NSMenuItem(title: nome, action: #selector(escolherCongelar(_:)), keyEquivalent: "")
+      i.target = self; i.tag = mins; i.state = minutosCongelar == mins ? .on : .off
+      return i
+    }
+    sub(tr("Congelar abas inativas"), "snowflake", itensCongelar)
   }
   // coluna "A seguir" na página do vídeo: dá pra esconder e ficar só com o player e os comentários
   var semRecomendacoes: Bool { UserDefaults.standard.bool(forKey: "semRecomendacoes") }
@@ -480,7 +1545,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     let sem = !semRecomendacoes
     UserDefaults.standard.set(sem, forKey: "semRecomendacoes")
     Janela.porScript(conteudo, claro: claro)
-    for v in paginas.values { v.evaluateJavaScript("window.telaRecomendacoes && window.telaRecomendacoes(\(!sem))") }
+    for v in todasAsPaginas { v.evaluateJavaScript("window.telaRecomendacoes && window.telaRecomendacoes(\(!sem))") }
   }
   // ---------- idioma ----------
   @objc func escolherIdioma(_ m: NSMenuItem) {
@@ -496,7 +1561,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     aplicarIdioma()
   }
   // O YouTube guarda o idioma da interface dele no cookie PREF (hl=...). Com um idioma escolhido na mão,
-  // o Brisa grava o mesmo ali, pra os botões e rótulos do YouTube e do YouTube Music seguirem o app.
+  // o MyTube grava o mesmo ali, pra os botões e rótulos do YouTube e do YouTube Music seguirem o app.
   // No Automático, tira o hl: o YouTube volta a seguir o idioma do Mac ou o da conta.
   // O texto que as pessoas escrevem (descrição, comentários) continua como foi escrito.
   func codigoDoYouTube() -> String? {
@@ -526,10 +1591,13 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
   func aplicarIdioma() {
     Janela.porScript(conteudo, claro: claro)
     let js = "window.telaIdioma && window.telaIdioma(\(textoDaPaginaJSON()))"
-    for v in paginas.values { v.evaluateJavaScript(js) }
+    for v in todasAsPaginas { v.evaluateJavaScript(js) }
     montarAbas()
+    atualizarBarraAbas()
     navegar.setToolTip(tr("Voltar"), forSegment: 0)
     navegar.setToolTip(tr("Avançar"), forSegment: 1)
+    botaoHome?.label = tr("Início")
+    botaoHome?.toolTip = tr("Ir para a página inicial (⌘⇧H)")
     busca?.searchField.placeholderString = tr("Buscar no YouTube")
     botaoCinema?.label = tr("Modo cinema")
     botaoCinema?.toolTip = tr("Modo cinema: só o vídeo na janela (⌘⇧C)")
@@ -597,7 +1665,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
       self.cinema = true
       w.toolbar?.isVisible = false
       self.posicionarAlca()
-      self.avisarAlturaDaBarra()
+      self.avisarAlturaDaBarra(forcar: true)
       w.makeFirstResponder(self.web)
     }
   }
@@ -607,7 +1675,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     posicionarAlca()
     botoesDaJanela(ver: true)
     web.evaluateJavaScript("window.telaCinema && window.telaCinema(false)")
-    avisarAlturaDaBarra()
+    avisarAlturaDaBarra(forcar: true)
   }
   func posicionarAlca() {
     guard let w = window, let v = w.contentView else { return }
@@ -615,7 +1683,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     let altura = cinema ? 38 : max(38, barra)
     alca.frame = NSRect(x: 0, y: v.bounds.height - altura, width: v.bounds.width, height: altura)
     alca.autoresizingMask = [.width, .minYMargin]
-    ajustarMolduraDaMusica()
+    posicionarBarraAbas()
   }
   func botoesDaJanela(ver: Bool) {
     for b in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -631,6 +1699,13 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     case "sairCinema": if cinema { sairCinema() }
     case "telaCheia": window?.toggleFullScreen(nil)
     case "controles": if cinema { botoesDaJanela(ver: (d["ver"] as? Bool) ?? true) }
+    case "novaAba":
+      if let s = d["url"] as? String, let u = URL(string: s), hostDeDentro(u.host) {
+        abrirEmNovaAba(u, titulo: (d["titulo"] as? String) ?? "", emFoco: (d["foco"] as? Bool) ?? false)
+      }
+    case "linkContexto":
+      linkContextoURL = (d["url"] as? String) ?? ""
+      linkContextoTitulo = (d["titulo"] as? String) ?? ""
     default: break
     }
   }
@@ -640,16 +1715,17 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     let novo = !claro
     UserDefaults.standard.set(novo, forKey: "temaClaro")
     Janela.porScript(conteudo, claro: novo)
-    for v in paginas.values { v.evaluateJavaScript("window.telaTema && window.telaTema(\(novo))") }
+    for v in todasAsPaginas { v.evaluateJavaScript("window.telaTema && window.telaTema(\(novo))") }
     aplicarTemaNaJanela()
     atualizarIconeTema()
+    atualizarBarraAbas()
   }
   var corDeFundo: NSColor { claro ? NSColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1) : NSColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 1) }
   func aplicarTemaNaJanela() {
-    let escura = !claro || abaAtual == ABA_MUSICA
+    let escura = !claro || (abaExtraAtivaID == nil && abaAtual == ABA_MUSICA)
     window?.appearance = NSAppearance(named: escura ? .darkAqua : .aqua)
-    window?.backgroundColor = abaAtual == ABA_MUSICA ? .black : corDeFundo
-    for v in paginas.values {
+    window?.backgroundColor = (abaExtraAtivaID == nil && abaAtual == ABA_MUSICA) ? .black : corDeFundo
+    for v in todasAsPaginas {
       v.underPageBackgroundColor = corDeFundo
       v.appearance = aparenciaDaPagina(v)
     }
@@ -674,10 +1750,11 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     guard let u = web.url else { return }
     botaoCinema?.isEnabled = u.path == "/watch"
     if cinema && u.path != "/watch" { sairCinema() }
-    secoes.selectedSegment = abasVisiveis.firstIndex(where: { $0.caminho == abaAtual }) ?? -1
+    secoes.selectedSegment = abaExtraAtivaID == nil ? (abasVisiveis.firstIndex(where: { $0.caminho == abaAtual }) ?? -1) : -1
   }
 
   // ---------- ações ----------
+  @objc func irParaHome() { navegarAba(ABA_INICIAL) }
   @objc func clicouNavegar(_ s: NSSegmentedControl) { s.selectedSegment == 0 ? voltar() : avancar() }
   @objc func voltar() { web.goBack() }
   @objc func avancar() { web.goForward() }
@@ -696,18 +1773,25 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
   // Clicar na aba em que já está volta pra página inicial dela, por dentro do site (telaNavegar no tela.js).
   func navegarAba(_ caminho: String) {
     if cinema { sairCinema() }
-    if caminho == abaAtual { voltarAoInicioDaAba(web, caminho); return }
-    if abaAtual != ABA_MUSICA { pausarVideos(web) }
+    if abaExtraAtivaID == nil && caminho == abaAtual { voltarAoInicioDaAba(web, caminho); return }
+    if let idAnt = abaExtraAtivaID, let ant = abasExtras.first(where: { $0.id == idAnt }) {
+      ant.ultimaAtividade = Date()
+    }
+    abaExtraAtivaID = nil
+    if caminho != abaAtual { ultimaSecaoUsada = abaAtual }
     let v = paginas[caminho] ?? criarPagina(caminho)
     if caidas.remove(ObjectIdentifier(v)) != nil { v.reload() }
     abaAtual = caminho
     web = v
+    atualizarBarraAbas()
     mostrar(v)
     aplicarTemaNaJanela()
     atualizarSetas()
     marcarSecao()
     avisarAlturaDaBarra(forcar: true, em: v)
     window?.makeFirstResponder(v)
+    limparSecoesAntigas()
+    salvarSessao()
   }
   func voltarAoInicioDaAba(_ v: WKWebView, _ caminho: String) {
     guard let host = v.url?.host?.lowercased(), host == "youtube.com" || host.hasSuffix(".youtube.com") else {
@@ -720,41 +1804,211 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     }
   }
 
-  // ---------- abas na barra: Inscrições sempre; as outras dá pra esconder (fica salvo) ----------
+  // ---------- abas na barra: Inscrições sempre; as outras dá pra esconder, reordenar e adicionar playlists ----------
+  var playlistsPersonalizadas: [PlaylistPersonalizada] {
+    guard let arr = UserDefaults.standard.array(forKey: "playlistsBarra") as? [[String: String]] else { return [] }
+    return arr.compactMap { d in
+      guard let nome = d["nome"], let caminho = d["caminho"], !nome.isEmpty, !caminho.isEmpty else { return nil }
+      return PlaylistPersonalizada(nome: nome, caminho: caminho)
+    }
+  }
+  func salvarPlaylistsPersonalizadas(_ lista: [PlaylistPersonalizada]) {
+    UserDefaults.standard.set(lista.map { $0.dict }, forKey: "playlistsBarra")
+  }
+  func ehPlaylistPersonalizada(_ caminho: String) -> Bool {
+    playlistsPersonalizadas.contains { $0.caminho == caminho }
+  }
+  var ordemAbas: [String] { UserDefaults.standard.stringArray(forKey: "ordemAbas") ?? [] }
+  func salvarOrdemAbas(_ ordem: [String]) { UserDefaults.standard.set(ordem, forKey: "ordemAbas") }
+
+  var todasSecoes: [Secao] {
+    let base = SECOES + playlistsPersonalizadas.map { Secao(nome: $0.nome, simbolo: "music.note.list", caminho: $0.caminho) }
+    let ordem = ordemAbas
+    if ordem.isEmpty { return base }
+    var mapa = Dictionary(uniqueKeysWithValues: base.map { ($0.caminho, $0) })
+    var resultado: [Secao] = []
+    for c in ordem {
+      if let s = mapa.removeValue(forKey: c) { resultado.append(s) }
+    }
+    for s in base where mapa[s.caminho] != nil { resultado.append(s) }
+    return resultado
+  }
+
   var abasOcultas: [String] { UserDefaults.standard.stringArray(forKey: "abasOcultas") ?? [] }
-  var abasVisiveis: [Secao] { SECOES.filter { $0.caminho == "/feed/subscriptions" || !abasOcultas.contains($0.caminho) } }
+  var abasVisiveis: [Secao] { todasSecoes.filter { $0.caminho == ABA_INICIAL || !abasOcultas.contains($0.caminho) } }
+
+  func nomeDaSecao(_ s: Secao) -> String { ehPlaylistPersonalizada(s.caminho) ? s.nome : tr(s.nome) }
+
   func montarAbas() {
     let abas = abasVisiveis
     secoes.segmentCount = abas.count
     for (i, s) in abas.enumerated() {
-      secoes.setLabel(tr(s.nome), forSegment: i)
-      secoes.setToolTip(tr(s.nome), forSegment: i)
+      let nome = nomeDaSecao(s)
+      secoes.setLabel(nome, forSegment: i)
+      secoes.setToolTip(nome, forSegment: i)
       secoes.setWidth(0, forSegment: i)
     }
     secoes.invalidateIntrinsicContentSize()
     secoes.sizeToFit()
     marcarSecao()
   }
-  @objc func alternarAba(_ m: NSMenuItem) {
-    guard let caminho = m.representedObject as? String else { return }
+  func definirVisibilidadeAba(_ caminho: String, visivel: Bool) {
+    guard caminho != ABA_INICIAL else { return }
     var ocultas = abasOcultas
-    if let i = ocultas.firstIndex(of: caminho) { ocultas.remove(at: i) } else { ocultas.append(caminho) }
+    if visivel {
+      ocultas.removeAll { $0 == caminho }
+    } else if !ocultas.contains(caminho) {
+      ocultas.append(caminho)
+    }
     UserDefaults.standard.set(ocultas, forKey: "abasOcultas")
-    if ocultas.contains(abaAtual) { navegarAba(ABA_INICIAL) }   // escondeu a aba em que estava: vai pras Inscrições
+    if ocultas.contains(abaAtual) && abaExtraAtivaID == nil { navegarAba(ABA_INICIAL) }
     montarAbas()
     if comecouPre { comecarPreCarregamento() }
   }
+  @objc func alternarAba(_ m: NSMenuItem) {
+    guard let caminho = m.representedObject as? String else { return }
+    definirVisibilidadeAba(caminho, visivel: abasOcultas.contains(caminho))
+  }
+  func moverAba(de origem: Int, para destino: Int) {
+    var itens = todasSecoes.map { $0.caminho }
+    guard itens.indices.contains(origem), itens.indices.contains(destino), origem != destino else { return }
+    let item = itens.remove(at: origem)
+    itens.insert(item, at: destino)
+    salvarOrdemAbas(itens)
+    montarAbas()
+  }
+  func removerPlaylistPersonalizada(_ caminho: String) {
+    let novas = playlistsPersonalizadas.filter { $0.caminho != caminho }
+    salvarPlaylistsPersonalizadas(novas)
+    var ordem = ordemAbas; ordem.removeAll { $0 == caminho }; salvarOrdemAbas(ordem)
+    var ocultas = abasOcultas; ocultas.removeAll { $0 == caminho }; UserDefaults.standard.set(ocultas, forKey: "abasOcultas")
+    if let v = paginas[caminho] { descartarPagina(caminho, v) }
+    if abaAtual == caminho && abaExtraAtivaID == nil { navegarAba(ABA_INICIAL) }
+    montarAbas()
+  }
+  func restaurarBarraPadrao() {
+    UserDefaults.standard.removeObject(forKey: "ordemAbas")
+    UserDefaults.standard.removeObject(forKey: "abasOcultas")
+    montarAbas()
+  }
+  func extrairCaminhoPlaylist(_ entrada: String) -> String? {
+    let bruto = entrada.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !bruto.isEmpty else { return nil }
+    var listID: String? = nil
+    if let comps = URLComponents(string: bruto),
+       let q = comps.queryItems?.first(where: { $0.name == "list" })?.value, !q.isEmpty {
+      listID = q
+    } else if bruto.range(of: #"^[A-Za-z0-9_-]{2,}$"#, options: .regularExpression) != nil {
+      listID = bruto
+    }
+    guard let id = listID,
+          id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+    return "/playlist?list=" + id
+  }
+  @objc func abrirOrganizadorBarra() {
+    if painelBarra == nil { painelBarra = PainelBarra(dono: self) }
+    painelBarra?.recarregar()
+    painelBarra?.showWindow(nil)
+    painelBarra?.window?.makeKeyAndOrderFront(nil)
+  }
+  @objc func menuAdicionarPlaylist() {
+    abrirDialogoAdicionarPlaylist(aoConcluir: nil)
+  }
+  func buscarPlaylistsDaConta(_ pronto: @escaping ([(id: String, nome: String)]) -> Void) {
+    // prefere uma página do www.youtube.com (não o Music) para rodar o fetch autenticado
+    let paginaYT: WKWebView? = {
+      if let h = web.url?.host?.lowercased(), h == "www.youtube.com" || h == "youtube.com" { return web }
+      if let p = paginas["/feed/playlists"] { return p }
+      if let p = paginas[ABA_INICIAL] { return p }
+      return paginas.values.first { ($0.url?.host?.lowercased() ?? "") == "www.youtube.com" }
+    }()
+    guard let alvo = paginaYT else { pronto([]); return }
+    alvo.callAsyncJavaScript("return window.telaListarPlaylists ? await window.telaListarPlaylists() : []",
+                             arguments: [:], in: nil, in: .page) { r in
+      DispatchQueue.main.async {
+        guard case .success(let val) = r, let arr = val as? [[String: Any]] else { pronto([]); return }
+        let lista = arr.compactMap { d -> (id: String, nome: String)? in
+          guard let id = d["id"] as? String, let nome = d["nome"] as? String, !id.isEmpty, !nome.isEmpty else { return nil }
+          return (id: id, nome: nome)
+        }
+        pronto(lista)
+      }
+    }
+  }
+  func abrirDialogoAdicionarPlaylist(aoConcluir: (() -> Void)?) {
+    if painelPlaylists == nil { painelPlaylists = PainelPlaylists(dono: self) }
+    painelPlaylists?.abrir(aoSalvar: aoConcluir)
+  }
+  func abrirDialogoPlaylistManual(aoConcluir: (() -> Void)?) {
+    let alerta = NSAlert()
+    alerta.messageText = tr("Adicionar playlist à barra…")
+    alerta.informativeText = tr("Link ou ID da playlist do YouTube")
+    alerta.addButton(withTitle: tr("Adicionar"))
+    alerta.addButton(withTitle: tr("Cancelar"))
+
+    let caixa = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 74))
+    let lNome = NSTextField(labelWithString: tr("Nome na barra"))
+    lNome.frame = NSRect(x: 0, y: 54, width: 320, height: 16)
+    let cNome = NSTextField(frame: NSRect(x: 0, y: 30, width: 320, height: 22))
+    cNome.placeholderString = tr("Ex.: Estudos")
+    let cURL = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 22))
+    cURL.placeholderString = tr("Ex.: https://www.youtube.com/playlist?list=PL...")
+
+    if let u = web.url, u.path == "/playlist",
+       let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "list" })?.value {
+      cURL.stringValue = u.absoluteString
+      var t = (web.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      for s in [" - YouTube", " - YouTube Music"] where t.hasSuffix(s) { t = String(t.dropLast(s.count)) }
+      if !t.isEmpty && q != "WL" { cNome.stringValue = t }
+    }
+    caixa.addSubview(lNome); caixa.addSubview(cNome); caixa.addSubview(cURL)
+    alerta.accessoryView = caixa
+    alerta.window.initialFirstResponder = cNome.stringValue.isEmpty ? cNome : cURL
+
+    guard alerta.runModal() == .alertFirstButtonReturn else { return }
+    let nome = cNome.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !nome.isEmpty, let caminho = extrairCaminhoPlaylist(cURL.stringValue) else {
+      let erro = NSAlert()
+      erro.alertStyle = .warning
+      erro.messageText = tr("Link ou ID de playlist inválido.")
+      erro.runModal()
+      return
+    }
+    if todasSecoes.contains(where: { $0.caminho == caminho }) {
+      let aviso = NSAlert()
+      aviso.messageText = tr("Essa playlist já está na barra.")
+      aviso.runModal()
+      return
+    }
+    var lista = playlistsPersonalizadas
+    lista.append(PlaylistPersonalizada(nome: nome, caminho: caminho))
+    salvarPlaylistsPersonalizadas(lista)
+    if !ordemAbas.isEmpty {
+      var o = ordemAbas
+      o.append(caminho)
+      salvarOrdemAbas(o)
+    }
+    montarAbas()
+    aoConcluir?()
+  }
   func itensDeAbas() -> [NSMenuItem] {
-    SECOES.map { s in
-      let i = NSMenuItem(title: tr(s.nome), action: #selector(alternarAba(_:)), keyEquivalent: "")
+    let itens = todasSecoes.map { s -> NSMenuItem in
+      let i = NSMenuItem(title: nomeDaSecao(s), action: #selector(alternarAba(_:)), keyEquivalent: "")
       i.target = self
       i.representedObject = s.caminho
       i.image = NSImage(systemSymbolName: s.simbolo, accessibilityDescription: nil)
-      let fixa = s.caminho == "/feed/subscriptions"
+      let fixa = s.caminho == ABA_INICIAL
       i.state = fixa || !abasOcultas.contains(s.caminho) ? .on : .off
       if fixa { i.action = nil; i.toolTip = tr("Inscrições fica sempre na barra") }
       return i
     }
+    let add = NSMenuItem(title: tr("Adicionar playlist à barra…"), action: #selector(menuAdicionarPlaylist), keyEquivalent: "")
+    add.target = self
+    add.image = NSImage(systemSymbolName: "plus.circle", accessibilityDescription: nil)
+    let org = NSMenuItem(title: tr("Organizar barra…"), action: #selector(abrirOrganizadorBarra), keyEquivalent: "")
+    org.target = self
+    org.image = NSImage(systemSymbolName: "arrow.up.arrow.down", accessibilityDescription: nil)
+    return itens + [.separator(), add, org]
   }
   // o menu Visualizar > Abas na Barra é montado na hora de abrir, pra mostrar o estado atual
   func menuDeAbas() -> NSMenu {
@@ -789,7 +2043,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
   // redimensionar a janela chama isso a cada pixel e cada chamada atravessa pro processo da página
   func avisarAlturaDaBarra(forcar: Bool = false, em so: WKWebView? = nil) {
     guard let w = window else { return }
-    let altura = max(0, w.frame.height - w.contentLayoutRect.height) / max(0.3, web.pageZoom)
+    let altura = barraAbasVisivel ? 0 : max(0, w.frame.height - w.contentLayoutRect.height) / max(0.3, web.pageZoom)
     // colunas da grade pela largura: cartão de pelo menos 380 px, 40 px de vão, 56 px de margem de cada lado,
     // de 1 a 6 colunas. Com zoom, a conta é em px da página.
     let largura = web.bounds.width / max(0.3, web.pageZoom)
@@ -801,7 +2055,7 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
       (function(){var s=document.getElementById('tela-topo');if(!s){s=document.createElement('style');s.id='tela-topo';(document.head||document.documentElement).appendChild(s);}
       s.textContent=':root{--tela-topo:\(Int(altura.rounded()))px !important;--tela-colunas:\(colunas) !important}';})()
       """
-    if let v = so { v.evaluateJavaScript(js) } else { for v in paginas.values { v.evaluateJavaScript(js) } }
+    if let v = so { v.evaluateJavaScript(js) } else { for v in todasAsPaginas { v.evaluateJavaScript(js) } }
   }
   func windowDidResize(_ n: Notification) { avisarAlturaDaBarra(); posicionarAlca() }
   func windowDidEnterFullScreen(_ n: Notification) { avisarAlturaDaBarra(); posicionarAlca() }
@@ -811,12 +2065,20 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
   func webView(_ w: WKWebView, didCommit n: WKNavigation!) { avisarAlturaDaBarra(forcar: true, em: w) }
   func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
     avisarAlturaDaBarra(forcar: true, em: w)
+    if let aba = abasExtras.first(where: { $0.web === w }) {
+      if aba.tocarAoCarregar {
+        aba.tocarAoCarregar = false
+        if w === web { tocarVideo(w) }
+      }
+      if w !== web { pausarVideos(w) }
+    }
     if w === web {
       marcarSecao()
+      salvarSessao()
       for t in [1.5, 5.0] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in self?.atualizarFotoConta() } }
     }
-    // Inscrições terminou: começa a carregar as outras abas por trás
-    if !comecouPre && w === paginas[ABA_INICIAL] { comecouPre = true; comecarPreCarregamento() }
+    // Seção inicial terminou: começa a carregar as outras abas por trás (se pré-carregamento ligado)
+    if !comecouPre && w === paginas[abaAtual] { comecouPre = true; comecarPreCarregamento() }
     else if w === carregandoPre { proximaPre() }
   }
 
@@ -840,13 +2102,19 @@ final class Janela: NSWindowController, NSMenuDelegate, NSToolbarDelegate, WKNav
     if !hostDeDentro(u.host), u.scheme == "http" || u.scheme == "https" {
       abrirForaDoApp(u); decisionHandler(.cancel); return
     }
+    if hostDeDentro(u.host), acao.navigationType == .linkActivated,
+       (acao.modifierFlags.contains(.command) || acao.buttonNumber == 1) {
+      decisionHandler(.cancel)
+      abrirEmNovaAba(u, emFoco: false)
+      return
+    }
     decisionHandler(.allow)
   }
 
-  // janelas novas (target=_blank): YouTube e Google ficam aqui, o resto vai pro navegador
+  // janelas novas (target=_blank): YouTube e Google abrem em nova aba de vídeo, o resto vai pro navegador
   func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for acao: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
     if let u = acao.request.url {
-      if hostDeDentro(u.host) { w.load(URLRequest(url: u)) } else { abrirForaDoApp(u) }
+      if hostDeDentro(u.host) { abrirEmNovaAba(u, emFoco: true) } else { abrirForaDoApp(u) }
     }
     return nil
   }
@@ -916,6 +2184,7 @@ final class Delegado: NSObject, NSApplicationDelegate {
     NSApp.activate(ignoringOtherApps: true)
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+  func applicationWillTerminate(_ n: Notification) { janela?.salvarSessao() }
   func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
     if !hasVisibleWindows { janela.showWindow(nil) }
     return true
@@ -933,13 +2202,20 @@ final class Delegado: NSObject, NSApplicationDelegate {
       i.keyEquivalentModifierMask = mods; i.target = alvo; i.tag = tag
       return i
     }
-    menu("Brisa", [
-      item("Sobre o Brisa", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+    menu("MyTube", [
+      item("Sobre o MyTube", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
       .separator(),
-      item("Ocultar Brisa", #selector(NSApplication.hide(_:)), "h"),
+      item("Ocultar MyTube", #selector(NSApplication.hide(_:)), "h"),
       item("Ocultar Outros", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
       .separator(),
-      item("Encerrar Brisa", #selector(NSApplication.terminate(_:)), "q"),
+      item("Encerrar MyTube", #selector(NSApplication.terminate(_:)), "q"),
+    ])
+    menu("Arquivo", [
+      item("Nova Aba", #selector(Janela.novaAbaVazia), "t"),
+      item("Fechar Aba", #selector(Janela.fecharAbaAtual), "w"),
+      .separator(),
+      item("Aba Anterior", #selector(Janela.abaAnterior), "\t", [.control, .shift]),
+      item("Próxima Aba", #selector(Janela.proximaAba), "\t", [.control]),
     ])
     menu("Editar", [
       item("Desfazer", Selector(("undo:")), "z"),
@@ -970,6 +2246,8 @@ final class Delegado: NSObject, NSApplicationDelegate {
             item("Tela Cheia", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])]
     menu("Visualizar", ver)
     menu("Navegar", [
+      item("Início", #selector(Janela.irParaHome), "h", [.command, .shift]),
+      .separator(),
       item("Voltar", #selector(Janela.voltar), "["),
       item("Avançar", #selector(Janela.avancar), "]"),
     ])
